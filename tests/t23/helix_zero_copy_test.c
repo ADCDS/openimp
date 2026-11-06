@@ -1,13 +1,18 @@
 /* Host test of the T23 Helix bridge input path: frames in OpenIMP's
  * reserved memory go to the worker by physical address (no copy), others
- * and OPENIMP_T23_HELIX_COPY=1 are copied, and a worker that cannot reach
- * a frame turns zero-copy off with that frame still encoded. */
+ * and OPENIMP_T23_HELIX_COPY=1 are copied, a worker that cannot reach a
+ * frame turns zero-copy off with that frame still encoded, and an exit with
+ * no worker leaves descriptor 0 alone. */
 #define _GNU_SOURCE
 #include <assert.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "dma_alloc.h"
 #include "t23/openimp_t23_helix_bridge.h"
@@ -152,6 +157,25 @@ int main(int argc, char **argv)
             assert(bridge.worker_pid < 0 && bridge.shared_fd < 0 && bridge.failed);
         }
         puts("OEM80 and unknown profiles cannot launch proprietary workers");
+        return 0;
+    }
+    if (!strcmp(argv[1], "exit-no-worker")) {
+        /* A channel that never had a worker tears down with a zeroed bridge. If
+         * descriptor 0 is a client's socket, it gets no EXIT and stays open. */
+        int pair[2];
+        struct pollfd peer;
+
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+        assert(dup2(pair[0], 0) == 0);
+        memset(&bridge, 0, sizeof(bridge));
+        OpenIMP_T23_HelixExit(&bridge);
+        OpenIMP_T23_HelixExit(&bridge); /* and again, as a stopped bridge */
+        assert(fcntl(0, F_GETFD) != -1);
+        peer.fd = pair[1];
+        peer.events = POLLIN;
+        peer.revents = 0;
+        assert(poll(&peer, 1, 0) == 0);
+        puts("An exit with no worker sends nothing and closes nothing");
         return 0;
     }
     if (copy_mode)
